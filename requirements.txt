@@ -1,0 +1,9 @@
+streamlit
+plotly
+pandas
+numpy
+bdshare
+requests
+python-telegram-bot
+fastapi
+uvicorn
