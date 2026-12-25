@@ -10,6 +10,7 @@ import pandas as pd
 import requests
 import telebot
 from telebot import types
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from ta.momentum import RSIIndicator
 from ta.trend import EMAIndicator, MACD
 from ta.volatility import AverageTrueRange, BollingerBands
@@ -29,7 +30,12 @@ threading.Thread(
     daemon=True
 ).start()
 
-bot = telebot.TeleBot(os.environ.get("BOT_TOKEN"))
+# Render Environment Variables থেকে গোপন তথ্যগুলো নেওয়া হচ্ছে
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+ADSGRAM_TOKEN = os.environ.get("ADSGRAM_TOKEN")
+ADSGRAM_BLOCK_ID = os.environ.get("ADSGRAM_BLOCK_ID", "12345")
+
+bot = telebot.TeleBot(BOT_TOKEN)
 
 ADMIN_ID = 7857815924
 AD_FILE = "sponsor_ad.json"
@@ -52,8 +58,7 @@ CORE_TICKERS = [
 
 SCAN_CACHE = {"timestamp": 0, "results": []}
 
-# ==================== বিজ্ঞাপন ম্যানেজমেন্ট ফাংশন ====================
-# ==================== বিজ্ঞাপন ম্যানেজমেন্ট ফাংশন ====================
+# ==================== ম্যানুয়াল স্পন্সর বিজ্ঞাপন ফাংশন ====================
 def load_ad():
     if os.path.exists(AD_FILE):
         try:
@@ -99,6 +104,40 @@ def attach_sponsor_ad(report_text, existing_markup=None):
 
     return final_text, markup
 
+# ==================== AdsGram অটোমেটিক বিজ্ঞাপন ফাংশন ====================
+def show_adsgram_ad(chat_id, user_id, lang="en"):
+    # যদি ADSGRAM_TOKEN সেট করা না থাকে, তবে ফাংশনটি স্কিপ করবে (ক্র্যাশ করবে না)
+    if not ADSGRAM_TOKEN:
+        return
+
+    url = "https://adsgram.ai"
+    params = {
+        "tgid": user_id,
+        "blockid": ADSGRAM_BLOCK_ID,
+        "language": lang,
+        "token": ADSGRAM_TOKEN
+    }
+    
+    try:
+        response = requests.get(url, params=params, timeout=5)
+        if response.status_code == 200:
+            ad_data = response.json()
+            ad_text = ad_data.get("text_html", "")
+            button_name = ad_data.get("button_name", "বিস্তারিত দেখুন")
+            click_url = ad_data.get("click_url", "")
+            image_url = ad_data.get("image_url")
+
+            markup = InlineKeyboardMarkup()
+            if click_url:
+                markup.add(InlineKeyboardButton(text=button_name, url=click_url))
+
+            if image_url:
+                bot.send_photo(chat_id, photo=image_url, caption=ad_text, parse_mode="HTML", reply_markup=markup)
+            elif ad_text:
+                bot.send_message(chat_id, text=ad_text, parse_mode="HTML", reply_markup=markup)
+    except Exception as e:
+        print(f"AdsGram Error: {e}")
+
 # ==================== DSE সিম্বল ও ডাটা লোডার ====================
 def fetch_dse_tickers():
     tickers = set(CORE_TICKERS)
@@ -116,7 +155,7 @@ def fetch_dse_tickers():
     if len(tickers) < 100:
         for url in [
             "https://dsebd.org",
-            "https://dsebd.org"
+            "https://dse.com.bd"
         ]:
             try:
                 resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
@@ -437,6 +476,13 @@ def sponsor_ad_stats(message):
         parse_mode="Markdown"
     )
 
+# AdsGram টেস্ট করার কমান্ড
+@bot.message_handler(commands=['testad'])
+def send_report_with_ad(message):
+    bot.send_message(message.chat.id, "📊 **GP (Grameenphone)**\nবর্তমান দর: ৩২০.৫০ টাকা\nসিগন্যাল: Bullish", parse_mode="Markdown")
+    user_lang = message.from_user.language_code or "en"
+    show_adsgram_ad(message.chat.id, message.from_user.id, user_lang)
+
 # ==================== ইউজার কমান্ডসমূহ ====================
 @bot.message_handler(commands=['start', 'help'])
 def cmd_start(msg):
@@ -472,6 +518,8 @@ def cmd_list(msg):
 def on_callback(call):
     try:
         d = call.data
+        user_lang = call.from_user.language_code or "en"
+
         if d == "menu_home":
             bot.edit_message_text(
                 f"📊 **DSE Technical Analysis & Market Scanner Tool**\nযেকোনো অপশন বেছে নিন:\n{DISCLAIMER_TEXT}",
@@ -483,6 +531,36 @@ def on_callback(call):
             bot.edit_message_text(
                 f"🔍 **DSE Market Scanner** — নিচের যেকোনো স্ক্যানার চালান:\n{DISCLAIMER_TEXT}",
                 call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=scanner_kb()
+            )
+            bot.answer_callback_query(call.id)
+
+        elif d == "menu_popular":
+            kb = types.InlineKeyboardMarkup(row_width=3)
+            kb.add(*[types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in CORE_TICKERS[:18]])
+            kb.add(types.InlineKeyboardButton("⬅️ মূল মেনু", callback_data="menu_home"))
+            bot.edit_message_text(
+                f"🔥 **জনপ্রিয় DSE শেয়ারসমূহ** — যেকোনো একটিতে ক্লিক করুন:\n{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb
+            )
+            bot.answer_callback_query(call.id)
+
+        elif d == "menu_az":
+            bot.edit_message_text(
+                f"📋 **DSE শেয়ার তালিকা ({len(SYMBOLS)}টি)**\nঅক্ষর বেছে নিন:\n{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=az_kb()
+            )
+            bot.answer_callback_query(call.id)
+
+        elif d.startswith("az_"):
+            ch = d.split("_")[1]
+            picks = [s for s in SYMBOLS if s[0].isdigit()] if ch == "0-9" else [s for s in SYMBOLS if s.startswith(ch)]
+            kb = types.InlineKeyboardMarkup(row_width=3)
+            if picks:
+                kb.add(*[types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in picks[:30]])
+            kb.add(types.InlineKeyboardButton("⬅️ A–Z তালিকা", callback_data="menu_az"))
+            bot.edit_message_text(
+                f"🔤 **{ch}** দিয়ে শুরু হওয়া শেয়ার ({len(picks)}টি):\n{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb
             )
             bot.answer_callback_query(call.id)
 
@@ -520,117 +598,76 @@ def on_callback(call):
                 kb.add(*[types.InlineKeyboardButton(x['sym'], callback_data=f"stock_{x['sym']}") for x in filtered[:12]])
             kb.add(types.InlineKeyboardButton("⬅️ স্ক্যানার মেনু", callback_data="menu_scanner"))
 
-            bot.edit_message_text(
-                f"{header}\n━━━━━━━━━━━━━━━━━━\n{body}\n━━━━━━━━━━━━━━━━━━\n_বিস্তারিত দেখতে নিচের বাটনে ক্লিক করুন:_{DISCLAIMER_TEXT}",
-                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb
-            )
+            raw_scan = f"{header}\n━━━━━━━━━━━━━━━━━━\n{body}\n━━━━━━━━━━━━━━━━━━\n_যেকোনো শেয়ারের বিস্তারিত দেখতে নিচের বাটনে চাপুন:_{DISCLAIMER_TEXT}"
+            final_scan, final_kb = attach_sponsor_ad(raw_scan, kb)
 
-        elif d == "menu_az":
             bot.edit_message_text(
-                f"📋 **DSE শেয়ার তালিকা ({len(SYMBOLS)}টি)**\nঅক্ষর বেছে নিন:\n{DISCLAIMER_TEXT}",
-                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=az_kb()
+                final_scan,
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=final_kb
             )
-            bot.answer_callback_query(call.id)
+            show_adsgram_ad(call.message.chat.id, call.from_user.id, user_lang)
 
-        elif d == "menu_popular":
-            kb = types.InlineKeyboardMarkup(row_width=3)
-            kb.add(*[types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in CORE_TICKERS[:24]])
-            kb.add(types.InlineKeyboardButton("📋 A–Z সব শেয়ার", callback_data="menu_az"))
-            bot.edit_message_text(
-                f"🔥 **জনপ্রিয় DSE শেয়ারসমূহ:**\nক্লিক করে টেকনিক্যাল স্ক্যান দেখুন:\n{DISCLAIMER_TEXT}",
-                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb
-            )
-            bot.answer_callback_query(call.id)
+        elif d.startswith("stock_") or d.startswith("tf_"):
+            parts = d.split("_")
+            sym = parts[1]
+            span = parts[2] if len(parts) > 2 else "1Y"
+            bot.answer_callback_query(call.id, f"{sym} ডাটা লোড হচ্ছে...")
 
-        elif d.startswith("az_"):
-            ltr = d.split("_")[1]
-            sub_list = [s for s in SYMBOLS if s[0].isdigit()] if ltr == "0-9" else [s for s in SYMBOLS if s.startswith(ltr)]
-            if not sub_list:
-                bot.answer_callback_query(call.id, f"'{ltr}' দিয়ে কোনো শেয়ার নেই!", show_alert=True)
+            _, start_dt, end_dt, title = parse_query(f"{sym} {span}")
+            res = run_analysis(sym, start_dt, end_dt, title)
+            if not res:
+                bot.send_message(call.message.chat.id, f"❌ **{sym}** এর ডাটা পাওয়া যায়নি।", parse_mode="Markdown")
                 return
-            kb = types.InlineKeyboardMarkup(row_width=3)
-            kb.add(*[types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in sub_list[:90]])
-            kb.add(types.InlineKeyboardButton("⬅️ A–Z মেনু", callback_data="menu_az"))
+
+            final_report, final_kb = attach_sponsor_ad(format_msg(res), tf_kb(sym))
             bot.edit_message_text(
-                f"🔤 **'{ltr}' দিয়ে শুরু শেয়ার ({len(sub_list)}টি):**\n{DISCLAIMER_TEXT}",
-                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb
+                final_report,
+                call.message.chat.id,
+                call.message.message_id,
+                parse_mode="Markdown",
+                reply_markup=final_kb
             )
-            bot.answer_callback_query(call.id)
+            show_adsgram_ad(call.message.chat.id, call.from_user.id, user_lang)
 
-        elif d.startswith("stock_"):
-            parts = d.split("_", 1)[1].split("|")
-            sym = parts[0]
-            tf_part = f" {parts[1]}" if len(parts) > 1 and parts[1] else ""
-            bot.answer_callback_query(call.id, f"{sym} স্ক্যান হচ্ছে...")
-            bot.send_chat_action(call.message.chat.id, 'typing')
-            s, d1, d2, lbl = parse_query(f"{sym}{tf_part}")
-            res = run_analysis(s, d1, d2, lbl)
-            if res is None:
-                bot.send_message(
-                    call.message.chat.id,
-                    f"❌ `{sym}`-এর ডাটা পাওয়া যায়নি।\n{DISCLAIMER_TEXT}",
-                    parse_mode="Markdown"
-                )
-                return
-            final_msg, final_kb = attach_sponsor_ad(format_msg(res), tf_kb(sym))
-            bot.send_message(call.message.chat.id, final_msg, parse_mode="Markdown", reply_markup=final_kb)
-
-        elif d.startswith("tf_"):
-            _, sym, tf = d.split("_", 2)
-            bot.answer_callback_query(call.id, f"{sym} ({tf}) আপডেট হচ্ছে...")
-            s, d1, d2, lbl = parse_query(f"{sym} {tf}")
-            res = run_analysis(s, d1, d2, lbl)
-            if res:
-                final_msg, final_kb = attach_sponsor_ad(format_msg(res), tf_kb(sym))
-                bot.edit_message_text(final_msg, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=final_kb)
     except Exception as err:
         print("Callback err:", err)
 
 @bot.message_handler(func=lambda m: True)
 def on_text(msg):
-    bot.send_chat_action(msg.chat.id, 'typing')
-    try:
-        tokens = msg.text.strip().upper().split()
-        typed = tokens[0] if tokens else ""
-        extra = " ".join(tokens[1:]) if len(tokens) > 1 else ""
+    txt = msg.text.strip()
+    if not txt or txt.startswith("/"):
+        return
 
-        sym, d1, d2, lbl = parse_query(msg.text)
-        res = run_analysis(sym, d1, d2, lbl)
-
-        if res is None:
-            matches = search_tickers(typed)
-            if matches:
-                kb = types.InlineKeyboardMarkup(row_width=3)
-                kb.add(*[
-                    types.InlineKeyboardButton(f"{m} {extra}".strip(), callback_data=f"stock_{m}|{extra}")
-                    for m in matches
-                ])
-                kb.add(types.InlineKeyboardButton("🔍 মার্কেট স্ক্যানার", callback_data="menu_scanner"))
-                bot.reply_to(
-                    msg,
-                    f"🔍 **`{typed}`** দিয়ে মিল থাকা শেয়ারসমূহ ({len(matches)}টি):\nস্ক্যান দেখতে বাটনে ক্লিক করুন:\n{DISCLAIMER_TEXT}",
-                    parse_mode="Markdown",
-                    reply_markup=kb
-                )
-            else:
-                bot.reply_to(
-                    msg,
-                    f"❌ `{sym}`-এর জন্য কোনো শেয়ার পাওয়া যায়নি।\n{DISCLAIMER_TEXT}",
-                    parse_mode="Markdown",
-                    reply_markup=main_kb()
-                )
+    sym, start_dt, end_dt, title = parse_query(txt)
+    if sym not in SYMBOLS:
+        matches = search_tickers(sym)
+        if len(matches) == 1:
+            sym = matches[0]
+        elif matches:
+            kb = types.InlineKeyboardMarkup(row_width=3)
+            kb.add(*[types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in matches[:15]])
+            bot.reply_to(msg, f"🔎 **{sym}** দিয়ে একাধিক শেয়ার পাওয়া গেছে, একটি বেছে নিন:", parse_mode="Markdown", reply_markup=kb)
+            return
+        else:
+            bot.reply_to(msg, f"❌ **{sym}** নামে কোনো শেয়ার পাওয়া যায়নি। তালিকা দেখতে /list লিখুন।", parse_mode="Markdown")
             return
 
-        final_msg, final_kb = attach_sponsor_ad(format_msg(res), tf_kb(sym))
-        bot.reply_to(msg, final_msg, parse_mode="Markdown", reply_markup=final_kb)
-    except Exception as err:
-        print("Text err:", err)
-        bot.reply_to(
-            msg,
-            f"⚠️ ভুল ফরম্যাট। উদাহরণ: `GP 30d`, `sq` অথবা `/scan` লিখুন।\n{DISCLAIMER_TEXT}",
-            parse_mode="Markdown"
-        )
+    wait_msg = bot.reply_to(msg, f"⏳ **{sym}** অ্যানালাইসিস করা হচ্ছে...", parse_mode="Markdown")
+    res = run_analysis(sym, start_dt, end_dt, title)
+    if not res:
+        bot.edit_message_text(f"❌ **{sym}** এর পর্যাপ্ত ঐতিহাসিক ডাটা পাওয়া যায়নি।", msg.chat.id, wait_msg.message_id, parse_mode="Markdown")
+        return
 
-print("🤖 DSE Technical Analysis & Market Scanner Tool started...")
-bot.remove_webhook()
-bot.infinity_polling(skip_pending=True, allowed_updates=['message', 'callback_query', 'inline_query'])
+    final_report, final_kb = attach_sponsor_ad(format_msg(res), tf_kb(sym))
+    bot.edit_message_text(
+        final_report,
+        msg.chat.id,
+        wait_msg.message_id,
+        parse_mode="Markdown",
+        reply_markup=final_kb
+    )
+    user_lang = msg.from_user.language_code or "en"
+    show_adsgram_ad(msg.chat.id, msg.from_user.id, user_lang)
+
+print("Bot is running...")
+bot.infinity_polling(timeout=60, long_polling_timeout=60)
