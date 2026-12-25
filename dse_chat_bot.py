@@ -66,8 +66,8 @@ print(f"মোট {len(DSE_SYMBOLS)}টি DSE সিম্বল লোড হ�
 def get_main_menu_markup():
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("🔍 শেয়ার খুঁজুন", switch_inline_query_current_chat=" "),
-        types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az")
+        types.InlineKeyboardButton("📋 A–Z শেয়ার তালিকা", callback_data="menu_az"),
+        types.InlineKeyboardButton("🔥 জনপ্রিয় শেয়ার", callback_data="menu_popular")
     )
     return markup
 
@@ -76,7 +76,7 @@ def get_az_markup():
     letters = ["0-9"] + [chr(i) for i in range(65, 91)]
     buttons = [types.InlineKeyboardButton(ltr, callback_data=f"az_{ltr}") for ltr in letters]
     markup.add(*buttons)
-    markup.add(types.InlineKeyboardButton("🔍 সরাসরি সার্চ করুন", switch_inline_query_current_chat=" "))
+    markup.add(types.InlineKeyboardButton("🔥 জনপ্রিয় শেয়ার", callback_data="menu_popular"))
     return markup
 
 def get_timeframe_markup(symbol):
@@ -88,8 +88,8 @@ def get_timeframe_markup(symbol):
         types.InlineKeyboardButton("1Y", callback_data=f"tf_{symbol}_1Y")
     )
     markup.add(
-        types.InlineKeyboardButton("🔍 অন্য শেয়ার", switch_inline_query_current_chat=" "),
-        types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az")
+        types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az"),
+        types.InlineKeyboardButton("🔥 জনপ্রিয় শেয়ার", callback_data="menu_popular")
     )
     return markup
 
@@ -326,7 +326,7 @@ def build_report_text(res):
 def send_welcome(message):
     text = (
         f"📊 **DSE Custom Timeframe Bot** ({len(DSE_SYMBOLS)}টি শেয়ার লোড করা)\n\n"
-        "নিচের বাটন চেপে সহজেই শেয়ার খুঁজুন অথবা সরাসরি চ্যাটে লিখুন:\n"
+        "নিচের বাটন চেপে সহজেই শেয়ার বাছাই করুন অথবা সরাসরি চ্যাটে লিখুন:\n"
         "🔹 `GP` | `GP 30d` | `GP 6m` | `GP 2y`\n"
         "🔹 `GP 2026-01-01 to 2026-06-30`"
     )
@@ -352,6 +352,20 @@ def handle_callbacks(call):
                 message_id=call.message.message_id,
                 parse_mode="Markdown",
                 reply_markup=get_az_markup()
+            )
+            bot.answer_callback_query(call.id)
+
+        elif data == "menu_popular":
+            markup = types.InlineKeyboardMarkup(row_width=3)
+            btns = [types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in FALLBACK_SYMBOLS[:24]]
+            markup.add(*btns)
+            markup.add(types.InlineKeyboardButton("📋 A–Z সব শেয়ার দেখুন", callback_data="menu_az"))
+            bot.edit_message_text(
+                "🔥 **জনপ্রিয় DSE শেয়ারসমূহ:**\nরিপোর্ট দেখতে যেকোনো শেয়ারে ক্লিক করুন:",
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                parse_mode="Markdown",
+                reply_markup=markup
             )
             bot.answer_callback_query(call.id)
 
@@ -422,7 +436,7 @@ def handle_stock_query(message):
         if res is None:
             bot.reply_to(
                 message,
-                f"❌ `{symbol}`-এর জন্য কোনো ডাটা পাওয়া যায়নি। নিচের বাটন থেকে সঠিক শেয়ার খুঁজুন:",
+                f"❌ `{symbol}`-এর জন্য কোনো ডাটা পাওয়া যায়নি। নিচের বাটন থেকে সঠিক শেয়ার বাছাই করুন:",
                 parse_mode="Markdown",
                 reply_markup=get_main_menu_markup()
             )
