@@ -66,7 +66,7 @@ print(f"মোট {len(DSE_SYMBOLS)}টি DSE সিম্বল লোড হ�
 def get_main_menu_markup():
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("🔍 শেয়ার খুঁজুন", switch_inline_query_current_chat=""),
+        types.InlineKeyboardButton("🔍 শেয়ার খুঁজুন", switch_inline_query_current_chat=" "),
         types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az")
     )
     return markup
@@ -76,7 +76,7 @@ def get_az_markup():
     letters = ["0-9"] + [chr(i) for i in range(65, 91)]
     buttons = [types.InlineKeyboardButton(ltr, callback_data=f"az_{ltr}") for ltr in letters]
     markup.add(*buttons)
-    markup.add(types.InlineKeyboardButton("🔍 সরাসরি সার্চ করুন", switch_inline_query_current_chat=""))
+    markup.add(types.InlineKeyboardButton("🔍 সরাসরি সার্চ করুন", switch_inline_query_current_chat=" "))
     return markup
 
 def get_timeframe_markup(symbol):
@@ -88,7 +88,7 @@ def get_timeframe_markup(symbol):
         types.InlineKeyboardButton("1Y", callback_data=f"tf_{symbol}_1Y")
     )
     markup.add(
-        types.InlineKeyboardButton("🔍 অন্য শেয়ার", switch_inline_query_current_chat=""),
+        types.InlineKeyboardButton("🔍 অন্য শেয়ার", switch_inline_query_current_chat=" "),
         types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az")
     )
     return markup
