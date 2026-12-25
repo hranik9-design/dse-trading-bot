@@ -1,5 +1,7 @@
 import os
 import re
+import json
+import time
 import threading
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -29,13 +31,75 @@ threading.Thread(
 
 bot = telebot.TeleBot(os.environ.get("BOT_TOKEN"))
 
+ADMIN_ID = 7857815924
+AD_FILE = "sponsor_ad.json"
+
+DISCLAIMER_TEXT = (
+    "\n⚠️ _ডিসক্লেইমার: এটি শুধুমাত্র টেকনিক্যাল ইন্ডিকেটর ভিত্তিক শিক্ষামূলক অ্যানালাইসিস, "
+    "কোনো বিনিয়োগ পরামর্শ (Buy/Sell Signal) নয়। নিজ ঝুঁকিতে বিনিয়োগ সিদ্ধান্ত নিন।_"
+)
+
 CORE_TICKERS = [
     "GP", "SQURPHARMA", "ROBI", "BRACBANK", "WALTONHIL", "BATBC", "UPGDCL",
     "MARICO", "BERGERPBL", "BXPHARMA", "LHBL", "BEXIMCO", "RENATA", "CITYBANK",
     "EBL", "OLYMPIC", "ISLAMIBANK", "DUTCHBANGL", "ACMELAB", "BEACONPHAR",
-    "BSC", "BSCPLC", "POWERGRID", "PUBALIBANK", "PRIMEBANK", "IBNSINA"
+    "BSC", "BSCPLC", "POWERGRID", "PUBALIBANK", "PRIMEBANK", "IBNSINA",
+    "ORIONINFU", "GENEXIL", "ADNTEL", "AAMRANET", "SEAPEARL", "UNIQUEHRL",
+    "HEIDELBCEM", "LAFARGE", "CONFIDCEM", "CROWNCEMNT", "BSRMLTD", "BSRMSTEEL",
+    "GPHISPAT", "JAMUNAOIL", "MPETROLEUM", "PADMAOIL", "TITASGAS", "SUMITPOWER",
+    "DOREENPWR", "INTRACO", "MJLB", "MJLBD", "IDLC", "LANKABAFIN", "DBH"
 ]
 
+SCAN_CACHE = {"timestamp": 0, "results": []}
+
+# ==================== বিজ্ঞাপন ম্যানেজমেন্ট ফাংশন ====================
+# ==================== বিজ্ঞাপন ম্যানেজমেন্ট ফাংশন ====================
+def load_ad():
+    if os.path.exists(AD_FILE):
+        try:
+            with open(AD_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            print("Ad load error:", e)
+    env_txt = os.environ.get("AD_TEXT", "").strip()
+    if env_txt:
+        return {
+            "active": True,
+            "text": env_txt,
+            "btn_text": os.environ.get("AD_BTN_TEXT", "").strip(),
+            "btn_url": os.environ.get("AD_BTN_URL", "").strip(),
+            "views": 0
+        }
+    return {"active": False, "text": "", "btn_text": "", "btn_url": "", "views": 0}
+
+def save_ad(ad_data):
+    try:
+        with open(AD_FILE, "w", encoding="utf-8") as f:
+            json.dump(ad_data, f, ensure_ascii=False, indent=4)
+    except Exception as e:
+        print("Ad save error:", e)
+
+def attach_sponsor_ad(report_text, existing_markup=None):
+    ad = load_ad()
+    if not ad.get("active"):
+        return report_text, existing_markup
+
+    ad["views"] = ad.get("views", 0) + 1
+    save_ad(ad)
+
+    ad_block = f"\n\n━━━━━━━━━━━━━━━━━━\n📢 **Sponsored:**\n{ad['text']}"
+    final_text = report_text + ad_block
+
+    markup = existing_markup
+    if ad.get("btn_text") and ad.get("btn_url"):
+        if markup is None:
+            markup = types.InlineKeyboardMarkup()
+        btn = types.InlineKeyboardButton(text=ad["btn_text"], url=ad["btn_url"])
+        markup.add(btn)
+
+    return final_text, markup
+
+# ==================== DSE সিম্বল ও ডাটা লোডার ====================
 def fetch_dse_tickers():
     tickers = set(CORE_TICKERS)
     try:
@@ -76,8 +140,23 @@ def search_tickers(prefix):
 def main_kb():
     kb = types.InlineKeyboardMarkup(row_width=2)
     kb.add(
-        types.InlineKeyboardButton("📋 A–Z শেয়ার তালিকা", callback_data="menu_az"),
+        types.InlineKeyboardButton("🔍 মার্কেট স্ক্যানার", callback_data="menu_scanner"),
         types.InlineKeyboardButton("🔥 জনপ্রিয় শেয়ার", callback_data="menu_popular")
+    )
+    kb.add(
+        types.InlineKeyboardButton("📋 A–Z শেয়ার তালিকা", callback_data="menu_az")
+    )
+    return kb
+
+def scanner_kb():
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        types.InlineKeyboardButton("📉 Oversold RSI Scanner (RSI < 35)", callback_data="scan_rsi"),
+        types.InlineKeyboardButton("🚀 Volume Breakout Scanner (Vol > 1.8x)", callback_data="scan_vol"),
+        types.InlineKeyboardButton("🟢 Bullish Momentum Scanner (Score ≥ 35)", callback_data="scan_bull")
+    )
+    kb.add(
+        types.InlineKeyboardButton("⬅️ মূল মেনু", callback_data="menu_home")
     )
     return kb
 
@@ -85,7 +164,10 @@ def az_kb():
     kb = types.InlineKeyboardMarkup(row_width=6)
     keys = ["0-9"] + [chr(c) for c in range(65, 91)]
     kb.add(*[types.InlineKeyboardButton(k, callback_data=f"az_{k}") for k in keys])
-    kb.add(types.InlineKeyboardButton("🔥 জনপ্রিয় শেয়ার", callback_data="menu_popular"))
+    kb.add(
+        types.InlineKeyboardButton("🔍 স্ক্যানার", callback_data="menu_scanner"),
+        types.InlineKeyboardButton("🔥 জনপ্রিয় শেয়ার", callback_data="menu_popular")
+    )
     return kb
 
 def tf_kb(sym):
@@ -97,8 +179,8 @@ def tf_kb(sym):
         types.InlineKeyboardButton("1Y", callback_data=f"tf_{sym}_1Y")
     )
     kb.add(
-        types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az"),
-        types.InlineKeyboardButton("🔥 জনপ্রিয় শেয়ার", callback_data="menu_popular")
+        types.InlineKeyboardButton("🔍 স্ক্যানার", callback_data="menu_scanner"),
+        types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az")
     )
     return kb
 
@@ -113,8 +195,8 @@ def on_inline(iq):
         items = [
             types.InlineQueryResultArticle(
                 id=str(i),
-                title=f"📈 {s}{suffix}",
-                description=f"{s}{suffix} রিপোর্ট দেখুন",
+                title=f"📊 {s}{suffix}",
+                description=f"{s}{suffix} টেকনিক্যাল স্ক্যান দেখুন",
                 input_message_content=types.InputTextMessageContent(message_text=f"{s}{suffix}")
             )
             for i, s in enumerate(picks)
@@ -209,6 +291,7 @@ def run_analysis(sym: str, start_dt: str, end_dt: str, title: str):
     prv = sub.iloc[-2] if len(sub) >= 2 else cur
     s_cl, e_cl = sub.iloc[0]['Close'], cur['Close']
     ret_pct = ((e_cl - s_cl) / s_cl) * 100 if s_cl else 0
+    day_chg = ((cur['Close'] - prv['Close']) / prv['Close']) * 100 if prv['Close'] else 0
 
     pts = 0
     if not pd.isna(cur['E20']) and not pd.isna(cur['E50']):
@@ -232,21 +315,49 @@ def run_analysis(sym: str, start_dt: str, end_dt: str, title: str):
     if vr_v > 1.5:
         pts += 20 if cur['Close'] > prv['Close'] else (-20 if cur['Close'] < prv['Close'] else 0)
 
-    sig = "🟢 STRONG BUY" if pts >= 60 else ("🟡 BUY" if pts >= 35 else ("🔴 STRONG SELL" if pts <= -60 else ("🟠 SELL" if pts <= -35 else "⚪ NEUTRAL")))
+    trend_status = (
+        "🟢 Strong Bullish Momentum" if pts >= 60 else
+        ("🟡 Bullish Trend" if pts >= 35 else
+        ("🔴 Strong Bearish Momentum" if pts <= -60 else
+        ("🟠 Bearish Trend" if pts <= -35 else "⚪ Neutral / Sideways")))
+    )
     atr_v = cur['ATR'] if not pd.isna(cur['ATR']) else (cur['Close'] * 0.02)
 
     return {
         "sym": sym, "title": title, "days": len(sub),
         "d1": sub.iloc[0]['Date'].strftime("%Y-%m-%d"), "d2": cur['Date'].strftime("%Y-%m-%d"),
-        "close": cur['Close'], "hi": sub['High'].max(), "lo": sub['Low'].min(),
+        "close": cur['Close'], "day_chg": day_chg,
+        "hi": sub['High'].max(), "lo": sub['Low'].min(),
         "ret": ret_pct, "vol": sub['Volume'].mean() if 'Volume' in sub.columns else 0,
-        "pts": pts, "sig": sig, "rsi": rsi_v,
+        "pts": pts, "trend": trend_status, "rsi": rsi_v,
         "mc": cur['MC'] if not pd.isna(cur['MC']) else 0.0,
         "mc_s": cur['MC_S'] if not pd.isna(cur['MC_S']) else 0.0,
         "e20": cur['E20'] if not pd.isna(cur['E20']) else cur['Close'],
         "e50": cur['E50'] if not pd.isna(cur['E50']) else cur['Close'],
-        "vr": vr_v, "sl": cur['Close'] - 1.5 * atr_v, "tp": cur['Close'] + 2.5 * atr_v
+        "vr": vr_v,
+        "support_atr": cur['Close'] - 1.5 * atr_v,
+        "resistance_atr": cur['Close'] + 2.5 * atr_v
     }
+
+def get_market_scan_batch():
+    now_ts = time.time()
+    if SCAN_CACHE["results"] and (now_ts - SCAN_CACHE["timestamp"] < 900):
+        return SCAN_CACHE["results"]
+
+    end_dt = datetime.now().strftime("%Y-%m-%d")
+    start_dt = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
+    batch = []
+    scan_pool = list(dict.fromkeys(CORE_TICKERS))[:45]
+
+    for sym in scan_pool:
+        res = run_analysis(sym, start_dt, end_dt, "90D Scan")
+        if res:
+            batch.append(res)
+
+    if batch:
+        SCAN_CACHE["timestamp"] = now_ts
+        SCAN_CACHE["results"] = batch
+    return batch
 
 def format_msg(r):
     m_txt = "Bullish 🔼" if r['mc'] > r['mc_s'] else "Bearish 🔽"
@@ -255,51 +366,180 @@ def format_msg(r):
         f"📌 **{r['sym']} — {r['title']}**\n"
         f"🗓 রেঞ্জ: `{r['d1']}` ➔ `{r['d2']}` ({r['days']} কার্যদিবস)\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"🚦 **সিগন্যাল:** {r['sig']} (Score: **{r['pts']}**)\n"
-        f"💰 **সর্বশেষ ক্লোজিং:** {r['close']:.2f} ৳\n"
+        f"🧭 **টেকনিক্যাল স্ট্যাটাস:** {r['trend']} (Score: **{r['pts']}**)\n"
+        f"💰 **সর্বশেষ ক্লোজিং:** {r['close']:.2f} ৳ ({r['day_chg']:+.2f}%)\n"
         f"{ic} **পিরিয়ড রিটার্ন:** {r['ret']:+.2f}%\n\n"
         f"📏 **পিরিয়ড রেঞ্জ ও ভলিউম:**\n"
-        f"• **সর্বোচ্চ (Resistance):** {r['hi']:.2f} ৳\n"
-        f"• **সর্বনিম্ন (Support):** {r['lo']:.2f} ৳\n"
+        f"• **পিরিয়ড সর্বোচ্চ:** {r['hi']:.2f} ৳\n"
+        f"• **পিরিয়ড সর্বনিম্ন:** {r['lo']:.2f} ৳\n"
         f"• **গড় ভলিউম:** {r['vol']:,.0f}\n\n"
-        f"📊 **ইন্ডিকেটর:**\n"
+        f"📊 **টেকনিক্যাল ইন্ডিকেটর:**\n"
         f"• **RSI (14):** {r['rsi']:.1f} | **Vol Ratio:** {r['vr']:.2f}x\n"
         f"• **MACD:** {m_txt} ({r['mc']:.2f})\n"
         f"• **EMA 20 / 50:** {r['e20']:.1f} / {r['e50']:.1f}\n\n"
-        f"🎯 **ATR ট্রেড প্ল্যান:**\n"
-        f"• **Target:** {r['tp']:.2f} ৳ | **SL:** {r['sl']:.2f} ৳\n"
+        f"📐 **ATR ভোলাটিলিটি লেভেল:**\n"
+        f"• **Upper Band (+2.5x ATR):** {r['resistance_atr']:.2f} ৳\n"
+        f"• **Lower Band (-1.5x ATR):** {r['support_atr']:.2f} ৳\n"
         f"━━━━━━━━━━━━━━━━━━"
+        f"{DISCLAIMER_TEXT}"
     )
 
+# ==================== অ্যাডমিন স্পন্সর অ্যাড কমান্ডসমূহ ====================
+@bot.message_handler(commands=['set_ad'])
+def set_sponsor_ad(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+
+    try:
+        raw_data = message.text.replace("/set_ad", "", 1).strip()
+        if not raw_data:
+            raise ValueError("Empty ad text")
+        parts = [p.strip() for p in raw_data.split("|")]
+        
+        ad_text = parts[0]
+        btn_text = parts[1] if len(parts) > 1 else ""
+        btn_url = parts[2] if len(parts) > 2 else ""
+
+        ad_data = {
+            "active": True,
+            "text": ad_text,
+            "btn_text": btn_text,
+            "btn_url": btn_url,
+            "views": 0
+        }
+        save_ad(ad_data)
+        bot.reply_to(message, "✅ নতুন স্পন্সরড বিজ্ঞাপন সফলভাবে চালু হয়েছে!")
+    except Exception:
+        bot.reply_to(
+            message,
+            "❌ ফরম্যাট সঠিক নয়।\nসঠিক নিয়ম:\n`/set_ad বিজ্ঞাপনের লেখা | বাটনের নাম | https://link.com`",
+            parse_mode="Markdown"
+        )
+
+@bot.message_handler(commands=['stop_ad'])
+def stop_sponsor_ad(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    ad = load_ad()
+    ad["active"] = False
+    save_ad(ad)
+    bot.reply_to(message, "🛑 স্পন্সরড বিজ্ঞাপন বন্ধ করা হয়েছে।")
+
+@bot.message_handler(commands=['ad_stats'])
+def sponsor_ad_stats(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    ad = load_ad()
+    status = "চলমান (Active)" if ad.get("active") else "বন্ধ (Inactive)"
+    bot.reply_to(
+        message,
+        f"📊 **বিজ্ঞাপনের বর্তমান অবস্থা:**\n• স্ট্যাটাস: {status}\n• মোট ভিউ (Impressions): {ad.get('views', 0)} বার",
+        parse_mode="Markdown"
+    )
+
+# ==================== ইউজার কমান্ডসমূহ ====================
 @bot.message_handler(commands=['start', 'help'])
 def cmd_start(msg):
     bot.reply_to(
         msg,
-        f"📊 **DSE Custom Timeframe Bot** ({len(SYMBOLS)}টি শেয়ার লোড করা)\n\n"
-        "শেয়ারের নাম আংশিক লিখুন (যেমন: `sq`, `ba 30d`) অথবা পূর্ণ নাম লিখুন:\n"
-        "🔹 `GP` | `GP 30d` | `GP 6m` | `GP 2y`\n"
-        "🔹 `GP 2026-01-01 to 2026-06-30`",
+        f"📊 **DSE Technical Analysis & Market Scanner Tool** ({len(SYMBOLS)}টি শেয়ার লোড করা)\n\n"
+        "নিচের **🔍 মার্কেট স্ক্যানার** বাটন চেপে অটোমেটিক স্ক্যান করুন অথবা শেয়ারের নাম লিখুন:\n"
+        "🔹 `GP` | `GP 30d` | `GP 6m` | `sq` | `/scan`\n"
+        f"{DISCLAIMER_TEXT}",
         parse_mode="Markdown",
         reply_markup=main_kb()
     )
 
+@bot.message_handler(commands=['scan'])
+def cmd_scan(msg):
+    bot.reply_to(
+        msg,
+        f"🔍 **DSE Market Scanner** — একটি স্ক্যানার মোড বেছে নিন:\n{DISCLAIMER_TEXT}",
+        parse_mode="Markdown",
+        reply_markup=scanner_kb()
+    )
+
 @bot.message_handler(commands=['list'])
 def cmd_list(msg):
-    bot.reply_to(msg, f"📋 **DSE শেয়ার তালিকা ({len(SYMBOLS)}টি)**\nঅক্ষর বেছে নিন:", parse_mode="Markdown", reply_markup=az_kb())
+    bot.reply_to(
+        msg,
+        f"📋 **DSE শেয়ার তালিকা ({len(SYMBOLS)}টি)**\nঅক্ষর বেছে নিন:\n{DISCLAIMER_TEXT}",
+        parse_mode="Markdown",
+        reply_markup=az_kb()
+    )
 
 @bot.callback_query_handler(func=lambda c: True)
 def on_callback(call):
     try:
         d = call.data
-        if d == "menu_az":
-            bot.edit_message_text(f"📋 **DSE শেয়ার তালিকা ({len(SYMBOLS)}টি)**\nঅক্ষর বেছে নিন:", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=az_kb())
+        if d == "menu_home":
+            bot.edit_message_text(
+                f"📊 **DSE Technical Analysis & Market Scanner Tool**\nযেকোনো অপশন বেছে নিন:\n{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=main_kb()
+            )
+            bot.answer_callback_query(call.id)
+
+        elif d == "menu_scanner":
+            bot.edit_message_text(
+                f"🔍 **DSE Market Scanner** — নিচের যেকোনো স্ক্যানার চালান:\n{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=scanner_kb()
+            )
+            bot.answer_callback_query(call.id)
+
+        elif d.startswith("scan_"):
+            mode = d.split("_")[1]
+            bot.answer_callback_query(call.id, "মার্কেট স্ক্যান চলছে, একটু অপেক্ষা করুন...")
+            bot.edit_message_text(
+                "⏳ **মার্কেট ডাটা স্ক্যান করা হচ্ছে...**\n_(প্রথমবার ১৫–২০ সেকেন্ড সময় লাগতে পারে)_",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown"
+            )
+            batch = get_market_scan_batch()
+            if not batch:
+                bot.edit_message_text(
+                    f"❌ এই মুহূর্তে মার্কেট স্ক্যান ডাটা লোড করা যায়নি।\n{DISCLAIMER_TEXT}",
+                    call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=scanner_kb()
+                )
+                return
+
+            if mode == "rsi":
+                filtered = sorted([x for x in batch if x['rsi'] < 35], key=lambda x: x['rsi'])
+                header = "📉 **Oversold RSI Scanner (RSI < 35)**"
+                lines = [f"• `{x['sym']}` — **{x['close']:.1f}৳** | RSI: **{x['rsi']:.1f}**" for x in filtered[:15]]
+            elif mode == "vol":
+                filtered = sorted([x for x in batch if x['vr'] >= 1.8], key=lambda x: x['vr'], reverse=True)
+                header = "🚀 **Volume Breakout Scanner (Vol ≥ 1.8x)**"
+                lines = [f"• `{x['sym']}` — **{x['close']:.1f}৳** ({x['day_chg']:+.1f}%) | Vol: **{x['vr']:.2f}x**" for x in filtered[:15]]
+            else:
+                filtered = sorted([x for x in batch if x['pts'] >= 35], key=lambda x: x['pts'], reverse=True)
+                header = "🟢 **Bullish Momentum Scanner (Score ≥ 35)**"
+                lines = [f"• `{x['sym']}` — **{x['close']:.1f}৳** | Score: **{x['pts']}** | RSI: {x['rsi']:.0f}" for x in filtered[:15]]
+
+            body = "\n".join(lines) if lines else "_বর্তমানে এই শর্তে কোনো শেয়ার পাওয়া যায়নি।_"
+            kb = types.InlineKeyboardMarkup(row_width=3)
+            if filtered:
+                kb.add(*[types.InlineKeyboardButton(x['sym'], callback_data=f"stock_{x['sym']}") for x in filtered[:12]])
+            kb.add(types.InlineKeyboardButton("⬅️ স্ক্যানার মেনু", callback_data="menu_scanner"))
+
+            bot.edit_message_text(
+                f"{header}\n━━━━━━━━━━━━━━━━━━\n{body}\n━━━━━━━━━━━━━━━━━━\n_বিস্তারিত দেখতে নিচের বাটনে ক্লিক করুন:_{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb
+            )
+
+        elif d == "menu_az":
+            bot.edit_message_text(
+                f"📋 **DSE শেয়ার তালিকা ({len(SYMBOLS)}টি)**\nঅক্ষর বেছে নিন:\n{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=az_kb()
+            )
             bot.answer_callback_query(call.id)
 
         elif d == "menu_popular":
             kb = types.InlineKeyboardMarkup(row_width=3)
             kb.add(*[types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in CORE_TICKERS[:24]])
             kb.add(types.InlineKeyboardButton("📋 A–Z সব শেয়ার", callback_data="menu_az"))
-            bot.edit_message_text("🔥 **জনপ্রিয় DSE শেয়ারসমূহ:**\nক্লিক করে রিপোর্ট দেখুন:", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb)
+            bot.edit_message_text(
+                f"🔥 **জনপ্রিয় DSE শেয়ারসমূহ:**\nক্লিক করে টেকনিক্যাল স্ক্যান দেখুন:\n{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb
+            )
             bot.answer_callback_query(call.id)
 
         elif d.startswith("az_"):
@@ -311,21 +551,29 @@ def on_callback(call):
             kb = types.InlineKeyboardMarkup(row_width=3)
             kb.add(*[types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in sub_list[:90]])
             kb.add(types.InlineKeyboardButton("⬅️ A–Z মেনু", callback_data="menu_az"))
-            bot.edit_message_text(f"🔤 **'{ltr}' দিয়ে শুরু শেয়ার ({len(sub_list)}টি):**", call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb)
+            bot.edit_message_text(
+                f"🔤 **'{ltr}' দিয়ে শুরু শেয়ার ({len(sub_list)}টি):**\n{DISCLAIMER_TEXT}",
+                call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=kb
+            )
             bot.answer_callback_query(call.id)
 
         elif d.startswith("stock_"):
             parts = d.split("_", 1)[1].split("|")
             sym = parts[0]
             tf_part = f" {parts[1]}" if len(parts) > 1 and parts[1] else ""
-            bot.answer_callback_query(call.id, f"{sym} লোড হচ্ছে...")
+            bot.answer_callback_query(call.id, f"{sym} স্ক্যান হচ্ছে...")
             bot.send_chat_action(call.message.chat.id, 'typing')
             s, d1, d2, lbl = parse_query(f"{sym}{tf_part}")
             res = run_analysis(s, d1, d2, lbl)
             if res is None:
-                bot.send_message(call.message.chat.id, f"❌ `{sym}`-এর ডাটা পাওয়া যায়নি।", parse_mode="Markdown")
+                bot.send_message(
+                    call.message.chat.id,
+                    f"❌ `{sym}`-এর ডাটা পাওয়া যায়নি।\n{DISCLAIMER_TEXT}",
+                    parse_mode="Markdown"
+                )
                 return
-            bot.send_message(call.message.chat.id, format_msg(res), parse_mode="Markdown", reply_markup=tf_kb(sym))
+            final_msg, final_kb = attach_sponsor_ad(format_msg(res), tf_kb(sym))
+            bot.send_message(call.message.chat.id, final_msg, parse_mode="Markdown", reply_markup=final_kb)
 
         elif d.startswith("tf_"):
             _, sym, tf = d.split("_", 2)
@@ -333,7 +581,8 @@ def on_callback(call):
             s, d1, d2, lbl = parse_query(f"{sym} {tf}")
             res = run_analysis(s, d1, d2, lbl)
             if res:
-                bot.edit_message_text(format_msg(res), call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=tf_kb(sym))
+                final_msg, final_kb = attach_sponsor_ad(format_msg(res), tf_kb(sym))
+                bot.edit_message_text(final_msg, call.message.chat.id, call.message.message_id, parse_mode="Markdown", reply_markup=final_kb)
     except Exception as err:
         print("Callback err:", err)
 
@@ -356,22 +605,32 @@ def on_text(msg):
                     types.InlineKeyboardButton(f"{m} {extra}".strip(), callback_data=f"stock_{m}|{extra}")
                     for m in matches
                 ])
-                kb.add(types.InlineKeyboardButton("📋 A–Z সব শেয়ার", callback_data="menu_az"))
+                kb.add(types.InlineKeyboardButton("🔍 মার্কেট স্ক্যানার", callback_data="menu_scanner"))
                 bot.reply_to(
                     msg,
-                    f"🔍 **`{typed}`** দিয়ে মিল থাকা শেয়ারসমূহ ({len(matches)}টি):\nরিপোর্ট দেখতে বাটনে ক্লিক করুন:",
+                    f"🔍 **`{typed}`** দিয়ে মিল থাকা শেয়ারসমূহ ({len(matches)}টি):\nস্ক্যান দেখতে বাটনে ক্লিক করুন:\n{DISCLAIMER_TEXT}",
                     parse_mode="Markdown",
                     reply_markup=kb
                 )
             else:
-                bot.reply_to(msg, f"❌ `{sym}`-এর জন্য কোনো শেয়ার পাওয়া যায়নি।", parse_mode="Markdown", reply_markup=main_kb())
+                bot.reply_to(
+                    msg,
+                    f"❌ `{sym}`-এর জন্য কোনো শেয়ার পাওয়া যায়নি।\n{DISCLAIMER_TEXT}",
+                    parse_mode="Markdown",
+                    reply_markup=main_kb()
+                )
             return
 
-        bot.reply_to(msg, format_msg(res), parse_mode="Markdown", reply_markup=tf_kb(sym))
+        final_msg, final_kb = attach_sponsor_ad(format_msg(res), tf_kb(sym))
+        bot.reply_to(msg, final_msg, parse_mode="Markdown", reply_markup=final_kb)
     except Exception as err:
         print("Text err:", err)
-        bot.reply_to(msg, "⚠️ ভুল ফরম্যাট। উদাহরণ: `GP 30d` অথবা `sq` লিখুন।", parse_mode="Markdown")
+        bot.reply_to(
+            msg,
+            f"⚠️ ভুল ফরম্যাট। উদাহরণ: `GP 30d`, `sq` অথবা `/scan` লিখুন।\n{DISCLAIMER_TEXT}",
+            parse_mode="Markdown"
+        )
 
-print("🤖 Bot started...")
+print("🤖 DSE Technical Analysis & Market Scanner Tool started...")
 bot.remove_webhook()
 bot.infinity_polling(skip_pending=True, allowed_updates=['message', 'callback_query', 'inline_query'])
