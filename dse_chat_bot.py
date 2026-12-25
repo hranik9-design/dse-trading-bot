@@ -1,15 +1,17 @@
-import re
-import telebot
-import pandas as pd
-import numpy as np
-import requests
-from datetime import datetime, timedelta
-from ta.trend import EMAIndicator, MACD
-from ta.momentum import RSIIndicator
-from ta.volatility import BollingerBands, AverageTrueRange
 import os
+import re
 import threading
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import numpy as np
+import pandas as pd
+import requests
+import telebot
+from telebot import types
+from ta.momentum import RSIIndicator
+from ta.trend import EMAIndicator, MACD
+from ta.volatility import AverageTrueRange, BollingerBands
 
 # Render-এর পোর্ট বাইন্ডিং এরর এড়ানোর জন্য ডামি ওয়েব সার্ভার
 class HealthCheckHandler(BaseHTTPRequestHandler):
@@ -22,6 +24,7 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-type', 'text/plain')
         self.end_headers()
+
 def run_dummy_server():
     port = int(os.environ.get("PORT", 8080))
     server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
@@ -29,10 +32,70 @@ def run_dummy_server():
 
 threading.Thread(target=run_dummy_server, daemon=True).start()
 
-
-# এখানে আপনার Bot Token বসান
+# Render Environment Variable থেকে Bot Token নেওয়া হচ্ছে
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 bot = telebot.TeleBot(BOT_TOKEN)
+
+# ব্যাকআপ লিস্ট (কোনো কারণে DSE ওয়েবসাইট ডাউন থাকলে এটি কাজ করবে)
+BACKUP_SYMBOLS = [
+    "GP", "SQURPHARMA", "ROBI", "BRACBANK", "WALTONHIL", "BATBC", 
+    "PUBALIBANK", "MARICO", "BERGERPBL", "UPGDCL", "BXPHARMA", "LHBL",
+    "BEXIMCO", "RENATA", "CITYBANK", "EBL", "OLYMPIC", "ISLAMIBANK",
+    "DUTCHBANGL", "ACMELAB", "BEACONPHAR", "BSC", "BSCPLC", "POWERGRID"
+]
+
+def get_all_dse_symbols():
+    try:
+        url = "https://dse.com.bd"
+        headers = {"User-Agent": "Mozilla/5.0"}
+        res = requests.get(url, headers=headers, timeout=10)
+        
+        codes = re.findall(r'\b([A-Z0-9&()-]{2,12})\s+\d{1,4}(?:,\d{3})*\.\d{2}\b', res.text)
+        unique_codes = sorted(list(set(codes)))
+        
+        if len(unique_codes) > 50:
+            return unique_codes
+        return BACKUP_SYMBOLS
+    except Exception as e:
+        print("DSE Symbol Fetch Error:", e)
+        return BACKUP_SYMBOLS
+
+# বট চালু হওয়ার সময় একবারই সব শেয়ারের তালিকা লোড হবে
+DSE_SYMBOLS = get_all_dse_symbols()
+print(f"মোট {len(DSE_SYMBOLS)}টি DSE শেয়ার লোড হয়েছে!")
+
+# চ্যাটে টাইপ করলে সাজেশন দেখানোর ইনলাইন হ্যান্ডলার (টাইমফ্রেম সাপোর্টসহ)
+@bot.inline_handler(lambda query: True)
+def inline_share_search(inline_query):
+    try:
+        raw_text = inline_query.query.strip().upper()
+        parts = raw_text.split()
+        search_text = parts[0] if parts else ""
+        extra_timeframe = f" {' '.join(parts[1:])}" if len(parts) > 1 else ""
+        
+        if not search_text:
+            matched_symbols = DSE_SYMBOLS[:10]
+        else:
+            starts_with = [s for s in DSE_SYMBOLS if s.startswith(search_text)]
+            contains = [s for s in DSE_SYMBOLS if search_text in s and s not in starts_with]
+            matched_symbols = (starts_with + contains)[:15]
+
+        results = []
+        for idx, symbol in enumerate(matched_symbols):
+            final_cmd = f"{symbol}{extra_timeframe}"
+            item = types.InlineQueryResultArticle(
+                id=str(idx),
+                title=f"📈 {final_cmd}",
+                description=f"{final_cmd} এর টেকনিক্যাল অ্যানালাইসিস দেখতে ক্লিক করুন",
+                input_message_content=types.InputTextMessageContent(
+                    message_text=final_cmd
+                )
+            )
+            results.append(item)
+
+        bot.answer_inline_query(inline_query.id, results, cache_time=10)
+    except Exception as e:
+        print("Inline Error:", e)
 
 # ====================== ১. ইউজার ইনপুট পার্সার (দিন, মাস, বছর, কাস্টম রেঞ্জ) ======================
 def parse_user_query(text: str):
@@ -40,7 +103,7 @@ def parse_user_query(text: str):
     today = datetime.now()
     
     # কাস্টম রেঞ্জ চেক: যেমন GP 2026-01-01 TO 2026-06-30 বা GP 2026-01-01 2026-06-30
-    range_match = re.match(r'^([A-Z0-9.\-]+)\s+(\d{4}-\d{2}-\d{2})\s*(?:TO|-)?\s*(\d{4}-\d{2}-\d{2})$', text)
+    range_match = re.match(r'^([A-Z0-9.\-&()]+)\s+(\d{4}-\d{2}-\d{2})\s*(?:TO|-)?\s*(\d{4}-\d{2}-\d{2})$', text)
     if range_match:
         symbol = range_match.group(1)
         start_str = range_match.group(2)
@@ -49,7 +112,7 @@ def parse_user_query(text: str):
         return symbol, start_str, end_str, label
 
     # দিন, মাস বা বছর চেক: যেমন GP 30D, GP 15, GP 6M, GP 2Y
-    period_match = re.match(r'^([A-Z0-9.\-]+)\s+(\d+)\s*([DMY]?)$', text)
+    period_match = re.match(r'^([A-Z0-9.\-&()]+)\s+(\d+)\s*([DMY]?)$', text)
     if period_match:
         symbol = period_match.group(1)
         num = int(period_match.group(2))
@@ -80,7 +143,6 @@ def parse_user_query(text: str):
 
 # ====================== ২. হিস্টোরিক্যাল ডাটা সংগ্রহ ======================
 def get_historical_dse(symbol: str, start_date: str, end_date: str):
-    # ইন্ডিকেটর ঠিকমতো হিসাব করার জন্য শুরুর তারিখের আরও ৬০ দিন আগে থেকে ডাটা আনা হচ্ছে
     fetch_start = (datetime.strptime(start_date, "%Y-%m-%d") - timedelta(days=75)).strftime("%Y-%m-%d")
 
     try:
