@@ -30,7 +30,7 @@ threading.Thread(target=run_dummy_server, daemon=True).start()
 
 
 # এখানে আপনার Bot Token বসান
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "9019897521:AAHEGKL6WCXuR4_ugFcBgrPyCh5v_E13Znw")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "9019897521:AAFGPbCnR5zL6VwdX8SpXjmtslPFVYJKLQY")
 bot = telebot.TeleBot(BOT_TOKEN)
 
 # ====================== ১. ইউজার ইনপুট পার্সার (দিন, মাস, বছর, কাস্টম রেঞ্জ) ======================
