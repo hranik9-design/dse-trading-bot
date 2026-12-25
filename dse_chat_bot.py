@@ -4,7 +4,6 @@ import threading
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-import numpy as np
 import pandas as pd
 import requests
 import telebot
@@ -13,12 +12,11 @@ from ta.momentum import RSIIndicator
 from ta.trend import EMAIndicator, MACD
 from ta.volatility import AverageTrueRange, BollingerBands
 
-# Render-এর পোর্ট বাইন্ডিং এরর এড়ানোর জন্য ডামি ওয়েব সার্ভার
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"Bot is running alive!")
+        self.wfile.write(b"Bot is running!")
 
     def do_HEAD(self):
         self.send_response(200)
@@ -27,124 +25,131 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
 
 def run_dummy_server():
     port = int(os.environ.get("PORT", 8080))
-    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
-    server.serve_forever()
+    HTTPServer(("0.0.0.0", port), HealthCheckHandler).serve_forever()
 
 threading.Thread(target=run_dummy_server, daemon=True).start()
 
-# Render Environment Variable থেকে Bot Token নেওয়া হচ্ছে
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 bot = telebot.TeleBot(BOT_TOKEN)
 
-# ব্যাকআপ লিস্ট (কোনো কারণে DSE ওয়েবসাইট ডাউন থাকলে এটি কাজ করবে)
-BACKUP_SYMBOLS = [
-    "GP", "SQURPHARMA", "ROBI", "BRACBANK", "WALTONHIL", "BATBC", 
-    "PUBALIBANK", "MARICO", "BERGERPBL", "UPGDCL", "BXPHARMA", "LHBL",
-    "BEXIMCO", "RENATA", "CITYBANK", "EBL", "OLYMPIC", "ISLAMIBANK",
-    "DUTCHBANGL", "ACMELAB", "BEACONPHAR", "BSC", "BSCPLC", "POWERGRID"
+FALLBACK_SYMBOLS = [
+    "GP", "SQURPHARMA", "ROBI", "BRACBANK", "WALTONHIL", "BATBC", "UPGDCL",
+    "MARICO", "BERGERPBL", "BXPHARMA", "LHBL", "BEXIMCO", "RENATA", "CITYBANK",
+    "EBL", "OLYMPIC", "ISLAMIBANK", "DUTCHBANGL", "ACMELAB", "BEACONPHAR",
+    "BSC", "BSCPLC", "POWERGRID", "PUBALIBANK", "PRIMEBANK", "IBNSINA"
 ]
 
-def get_all_dse_symbols():
-    try:
-        url = "https://dse.com.bd"
-        headers = {"User-Agent": "Mozilla/5.0"}
-        res = requests.get(url, headers=headers, timeout=10)
-        
-        codes = re.findall(r'\b([A-Z0-9&()-]{2,12})\s+\d{1,4}(?:,\d{3})*\.\d{2}\b', res.text)
-        unique_codes = sorted(list(set(codes)))
-        
-        if len(unique_codes) > 50:
-            return unique_codes
-        return BACKUP_SYMBOLS
-    except Exception as e:
-        print("DSE Symbol Fetch Error:", e)
-        return BACKUP_SYMBOLS
+def load_all_symbols():
+    symbols = set(FALLBACK_SYMBOLS)
+    urls = [
+        "https://dsebd.org",
+        "https://dsebd.org"
+    ]
+    for url in urls:
+        try:
+            tables = pd.read_html(url)
+            for tbl in tables:
+                cols = [str(c).strip().upper() for c in tbl.columns]
+                if "TRADING CODE" in cols:
+                    idx = cols.index("TRADING CODE")
+                    found = tbl.iloc[:, idx].dropna().astype(str).str.strip().tolist()
+                    symbols.update([s for s in found if s and s != "TRADING CODE"])
+            if len(symbols) > 100:
+                break
+        except Exception as e:
+            print("Symbol fetch warning:", e)
+    return sorted(list(symbols))
 
-# বট চালু হওয়ার সময় একবারই সব শেয়ারের তালিকা লোড হবে
-DSE_SYMBOLS = get_all_dse_symbols()
-print(f"মোট {len(DSE_SYMBOLS)}টি DSE শেয়ার লোড হয়েছে!")
+DSE_SYMBOLS = load_all_symbols()
+print(f"মোট {len(DSE_SYMBOLS)}টি DSE সিম্বল লোড হয়েছে।")
 
-# চ্যাটে টাইপ করলে সাজেশন দেখানোর ইনলাইন হ্যান্ডলার (টাইমফ্রেম সাপোর্টসহ)
+def get_main_menu_markup():
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("🔍 শেয়ার খুঁজুন", switch_inline_query_current_chat=""),
+        types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az")
+    )
+    return markup
+
+def get_az_markup():
+    markup = types.InlineKeyboardMarkup(row_width=6)
+    letters = ["0-9"] + [chr(i) for i in range(65, 91)]
+    buttons = [types.InlineKeyboardButton(ltr, callback_data=f"az_{ltr}") for ltr in letters]
+    markup.add(*buttons)
+    markup.add(types.InlineKeyboardButton("🔍 সরাসরি সার্চ করুন", switch_inline_query_current_chat=""))
+    return markup
+
+def get_timeframe_markup(symbol):
+    markup = types.InlineKeyboardMarkup(row_width=4)
+    markup.add(
+        types.InlineKeyboardButton("15D", callback_data=f"tf_{symbol}_15D"),
+        types.InlineKeyboardButton("30D", callback_data=f"tf_{symbol}_30D"),
+        types.InlineKeyboardButton("6M", callback_data=f"tf_{symbol}_6M"),
+        types.InlineKeyboardButton("1Y", callback_data=f"tf_{symbol}_1Y")
+    )
+    markup.add(
+        types.InlineKeyboardButton("🔍 অন্য শেয়ার", switch_inline_query_current_chat=""),
+        types.InlineKeyboardButton("📋 A–Z তালিকা", callback_data="menu_az")
+    )
+    return markup
+
 @bot.inline_handler(lambda query: True)
 def inline_share_search(inline_query):
     try:
         raw_text = inline_query.query.strip().upper()
         parts = raw_text.split()
         search_text = parts[0] if parts else ""
-        extra_timeframe = f" {' '.join(parts[1:])}" if len(parts) > 1 else ""
-        
+        extra_tf = f" {' '.join(parts[1:])}" if len(parts) > 1 else ""
+
         if not search_text:
-            matched_symbols = DSE_SYMBOLS[:10]
+            matched = DSE_SYMBOLS[:15]
         else:
-            starts_with = [s for s in DSE_SYMBOLS if s.startswith(search_text)]
-            contains = [s for s in DSE_SYMBOLS if search_text in s and s not in starts_with]
-            matched_symbols = (starts_with + contains)[:15]
+            starts = [s for s in DSE_SYMBOLS if s.startswith(search_text)]
+            contains = [s for s in DSE_SYMBOLS if search_text in s and s not in starts]
+            matched = (starts + contains)[:20]
 
         results = []
-        for idx, symbol in enumerate(matched_symbols):
-            final_cmd = f"{symbol}{extra_timeframe}"
-            item = types.InlineQueryResultArticle(
-                id=str(idx),
-                title=f"📈 {final_cmd}",
-                description=f"{final_cmd} এর টেকনিক্যাল অ্যানালাইসিস দেখতে ক্লিক করুন",
-                input_message_content=types.InputTextMessageContent(
-                    message_text=final_cmd
+        for idx, sym in enumerate(matched):
+            cmd = f"{sym}{extra_tf}"
+            results.append(
+                types.InlineQueryResultArticle(
+                    id=str(idx),
+                    title=f"📈 {cmd}",
+                    description=f"{cmd} এর অ্যানালাইসিস দেখতে ক্লিক করুন",
+                    input_message_content=types.InputTextMessageContent(message_text=cmd)
                 )
             )
-            results.append(item)
-
         bot.answer_inline_query(inline_query.id, results, cache_time=10)
     except Exception as e:
         print("Inline Error:", e)
 
-# ====================== ১. ইউজার ইনপুট পার্সার (দিন, মাস, বছর, কাস্টম রেঞ্জ) ======================
 def parse_user_query(text: str):
     text = text.strip().upper()
     today = datetime.now()
-    
-    # কাস্টম রেঞ্জ চেক: যেমন GP 2026-01-01 TO 2026-06-30 বা GP 2026-01-01 2026-06-30
+
     range_match = re.match(r'^([A-Z0-9.\-&()]+)\s+(\d{4}-\d{2}-\d{2})\s*(?:TO|-)?\s*(\d{4}-\d{2}-\d{2})$', text)
     if range_match:
-        symbol = range_match.group(1)
-        start_str = range_match.group(2)
-        end_str = range_match.group(3)
-        label = f"{start_str} থেকে {end_str}"
-        return symbol, start_str, end_str, label
+        sym, s_dt, e_dt = range_match.group(1), range_match.group(2), range_match.group(3)
+        return sym, s_dt, e_dt, f"{s_dt} থেকে {e_dt}"
 
-    # দিন, মাস বা বছর চেক: যেমন GP 30D, GP 15, GP 6M, GP 2Y
     period_match = re.match(r'^([A-Z0-9.\-&()]+)\s+(\d+)\s*([DMY]?)$', text)
     if period_match:
-        symbol = period_match.group(1)
+        sym = period_match.group(1)
         num = int(period_match.group(2))
         unit = period_match.group(3) or 'D'
-        
-        if unit == 'D':
-            days = num
-            label = f"গত {num} দিন"
-        elif unit == 'M':
-            days = num * 30
-            label = f"গত {num} মাস"
-        elif unit == 'Y':
-            days = num * 365
-            label = f"গত {num} বছর"
-        else:
-            days = 365
-            label = "গত ১ বছর"
-            
-        start_str = (today - timedelta(days=days)).strftime("%Y-%m-%d")
-        end_str = today.strftime("%Y-%m-%d")
-        return symbol, start_str, end_str, label
+        days = num if unit == 'D' else (num * 30 if unit == 'M' else num * 365)
+        unit_bn = "দিন" if unit == 'D' else ("মাস" if unit == 'M' else "বছর")
+        s_dt = (today - timedelta(days=days)).strftime("%Y-%m-%d")
+        e_dt = today.strftime("%Y-%m-%d")
+        return sym, s_dt, e_dt, f"গত {num} {unit_bn}"
 
-    # শুধু শেয়ারের নাম লিখলে ডিফল্ট ৩৬৫ দিন
-    symbol = text.split()[0]
-    start_str = (today - timedelta(days=365)).strftime("%Y-%m-%d")
-    end_str = today.strftime("%Y-%m-%d")
-    return symbol, start_str, end_str, "গত ১ বছর (ডিফল্ট)"
+    sym = text.split()[0]
+    s_dt = (today - timedelta(days=365)).strftime("%Y-%m-%d")
+    e_dt = today.strftime("%Y-%m-%d")
+    return sym, s_dt, e_dt, "গত ১ বছর (ডিফল্ট)"
 
-# ====================== ২. হিস্টোরিক্যাল ডাটা সংগ্রহ ======================
 def get_historical_dse(symbol: str, start_date: str, end_date: str):
     fetch_start = (datetime.strptime(start_date, "%Y-%m-%d") - timedelta(days=75)).strftime("%Y-%m-%d")
-
     try:
         import bdshare
         if hasattr(bdshare, 'get_historical_data'):
@@ -155,7 +160,6 @@ def get_historical_dse(symbol: str, start_date: str, end_date: str):
         if df is not None and not df.empty:
             df = df.reset_index()
             df.columns = [str(c).strip().upper() for c in df.columns]
-            
             rename_map = {}
             for col in df.columns:
                 if col == 'DATE' and 'Date' not in rename_map.values():
@@ -173,16 +177,13 @@ def get_historical_dse(symbol: str, start_date: str, end_date: str):
 
             df = df.rename(columns=rename_map)
             df = df.loc[:, ~df.columns.duplicated()].copy()
-
             if 'Date' in df.columns and 'Close' in df.columns:
                 df['Date'] = pd.to_datetime(df['Date'])
-                df = df.sort_values('Date').reset_index(drop=True)
-                return df
+                return df.sort_values('Date').reset_index(drop=True)
     except Exception as e:
-        print(f"⚠️ ডাটা আনতে এরর ({symbol}): {e}")
+        print(f"Data fetch error ({symbol}): {e}")
     return None
 
-# ====================== ৩. টেকনিক্যাল ও পিরিয়ড অ্যানালাইসিস ======================
 def analyze_stock(symbol: str, start_date: str, end_date: str, label: str):
     df = get_historical_dse(symbol, start_date, end_date)
     if df is None or len(df) < 5:
@@ -191,8 +192,8 @@ def analyze_stock(symbol: str, start_date: str, end_date: str, label: str):
     df = df.loc[:, ~df.columns.duplicated()].copy()
     for col in ['Open', 'High', 'Low', 'Close', 'Volume']:
         if col in df.columns:
-            series_data = df[col].iloc[:, 0] if isinstance(df[col], pd.DataFrame) else df[col]
-            df[col] = pd.to_numeric(series_data.astype(str).str.replace(',', '', regex=False), errors='coerce')
+            s_data = df[col].iloc[:, 0] if isinstance(df[col], pd.DataFrame) else df[col]
+            df[col] = pd.to_numeric(s_data.astype(str).str.replace(',', '', regex=False), errors='coerce')
 
     df = df.dropna(subset=['Close']).reset_index(drop=True)
     if len(df) < 5:
@@ -203,7 +204,6 @@ def analyze_stock(symbol: str, start_date: str, end_date: str, label: str):
     low = df['Low'] if 'Low' in df.columns else close
     volume = df['Volume'] if 'Volume' in df.columns else pd.Series([1]*len(df))
 
-    # ইন্ডিকেটর ক্যালকুলেশন
     df['EMA20'] = EMAIndicator(close, min(20, len(df)-1)).ema_indicator()
     df['EMA50'] = EMAIndicator(close, min(50, len(df)-1)).ema_indicator()
     macd = MACD(close)
@@ -218,23 +218,20 @@ def analyze_stock(symbol: str, start_date: str, end_date: str, label: str):
     df['Vol_SMA'] = volume.rolling(min(20, len(df))).mean()
     df['Vol_Ratio'] = volume / df['Vol_SMA']
 
-    # ইউজারের চাওয়া নির্দিষ্ট তারিখ রেঞ্জ অনুযায়ী ফিল্টার
     target_df = df[(df['Date'] >= pd.to_datetime(start_date)) & (df['Date'] <= pd.to_datetime(end_date))]
     if target_df.empty:
         target_df = df.tail(10)
 
-    period_high = target_df['High'].max()
-    period_low = target_df['Low'].min()
-    period_start_close = target_df.iloc[0]['Close']
-    period_end_close = target_df.iloc[-1]['Close']
-    period_return = ((period_end_close - period_start_close) / period_start_close) * 100 if period_start_close != 0 else 0
+    p_high = target_df['High'].max()
+    p_low = target_df['Low'].min()
+    s_close = target_df.iloc[0]['Close']
+    e_close = target_df.iloc[-1]['Close']
+    p_ret = ((e_close - s_close) / s_close) * 100 if s_close != 0 else 0
     avg_vol = target_df['Volume'].mean() if 'Volume' in target_df.columns else 0
-    trading_days = len(target_df)
 
     latest = target_df.iloc[-1]
     prev = target_df.iloc[-2] if len(target_df) >= 2 else latest
 
-    # স্কোরিং সিস্টেম
     score = 0
     if not pd.isna(latest['EMA20']) and not pd.isna(latest['EMA50']):
         if latest['Close'] > latest['EMA20'] > latest['EMA50']:
@@ -281,13 +278,13 @@ def analyze_stock(symbol: str, start_date: str, end_date: str, label: str):
     return {
         "symbol": symbol,
         "label": label,
-        "trading_days": trading_days,
+        "trading_days": len(target_df),
         "actual_start": target_df.iloc[0]['Date'].strftime("%Y-%m-%d"),
         "actual_end": target_df.iloc[-1]['Date'].strftime("%Y-%m-%d"),
         "close": latest['Close'],
-        "period_high": period_high,
-        "period_low": period_low,
-        "period_return": period_return,
+        "period_high": p_high,
+        "period_low": p_low,
+        "period_return": p_ret,
         "avg_vol": avg_vol,
         "score": score,
         "signal": signal,
@@ -301,60 +298,145 @@ def analyze_stock(symbol: str, start_date: str, end_date: str, label: str):
         "target": latest['Close'] + (2.5 * atr)
     }
 
-# ====================== ৪. টেলিগ্রাম মেসেজ হ্যান্ডলার ======================
+def build_report_text(res):
+    macd_status = "Bullish 🔼" if res['macd'] > res['macd_sig'] else "Bearish 🔽"
+    ret_icon = "📈" if res['period_return'] >= 0 else "📉"
+    return (
+        f"📌 **{res['symbol']} — {res['label']}**\n"
+        f"🗓 রেঞ্জ: `{res['actual_start']}` ➔ `{res['actual_end']}` ({res['trading_days']} কার্যদিবস)\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🚦 **সিগন্যাল:** {res['signal']} (Score: **{res['score']}**)\n"
+        f"💰 **সর্বশেষ ক্লোজিং:** {res['close']:.2f} ৳\n"
+        f"{ret_icon} **পিরিয়ড রিটার্ন:** {res['period_return']:+.2f}%\n\n"
+        f"📏 **পিরিয়ড রেঞ্জ ও ভলিউম:**\n"
+        f"• **সর্বোচ্চ (Resistance):** {res['period_high']:.2f} ৳\n"
+        f"• **সর্বনিম্ন (Support):** {res['period_low']:.2f} ৳\n"
+        f"• **গড় ভলিউম:** {res['avg_vol']:,.0f}\n\n"
+        f"📊 **ইন্ডিকেটর (সর্বশেষ দিন অনুযায়ী):**\n"
+        f"• **RSI (14):** {res['rsi']:.1f}\n"
+        f"• **MACD:** {macd_status} ({res['macd']:.2f})\n"
+        f"• **EMA 20 / 50:** {res['ema20']:.1f} / {res['ema50']:.1f}\n"
+        f"• **Volume Ratio:** {res['vol_ratio']:.2f}x\n\n"
+        f"🎯 **ATR ট্রেড প্ল্যান:**\n"
+        f"• **Target:** {res['target']:.2f} ৳ | **SL:** {res['stop_loss']:.2f} ৳\n"
+        f"━━━━━━━━━━━━━━━━━━"
+    )
+
 @bot.message_handler(commands=['start', 'help'])
 def send_welcome(message):
     text = (
-        "📊 **DSE Custom Timeframe Bot**\n\n"
-        "যেকোনো শেয়ারের নির্দিষ্ট সময়সীমার ডাটা ও সিগন্যাল পেতে নিচের ফরম্যাটে লিখুন:\n\n"
-        "🔹 `GP` — ডিফল্ট ১ বছরের রিপোর্ট\n"
-        "🔹 `GP 30d` বা `GP 15` — গত ৩০ বা ১৫ দিনের ডাটা\n"
-        "🔹 `GP 6m` — গত ৬ মাসের ডাটা\n"
-        "🔹 `GP 2y` — গত ২ বছরের ডাটা\n"
-        "🔹 `GP 2026-01-01 to 2026-06-30` — নির্দিষ্ট তারিখ রেঞ্জ"
+        f"📊 **DSE Custom Timeframe Bot** ({len(DSE_SYMBOLS)}টি শেয়ার লোড করা)\n\n"
+        "নিচের বাটন চেপে সহজেই শেয়ার খুঁজুন অথবা সরাসরি চ্যাটে লিখুন:\n"
+        "🔹 `GP` | `GP 30d` | `GP 6m` | `GP 2y`\n"
+        "🔹 `GP 2026-01-01 to 2026-06-30`"
     )
-    bot.reply_to(message, text, parse_mode="Markdown")
+    bot.reply_to(message, text, parse_mode="Markdown", reply_markup=get_main_menu_markup())
+
+@bot.message_handler(commands=['list'])
+def send_az_menu(message):
+    bot.reply_to(
+        message,
+        f"📋 **DSE শেয়ার তালিকা ({len(DSE_SYMBOLS)}টি)**\nযেকোনো একটি অক্ষর বেছে নিন:",
+        parse_mode="Markdown",
+        reply_markup=get_az_markup()
+    )
+
+@bot.callback_query_handler(func=lambda call: True)
+def handle_callbacks(call):
+    try:
+        data = call.data
+        if data == "menu_az":
+            bot.edit_message_text(
+                f"📋 **DSE শেয়ার তালিকা ({len(DSE_SYMBOLS)}টি)**\nযেকোনো একটি অক্ষর বেছে নিন:",
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                parse_mode="Markdown",
+                reply_markup=get_az_markup()
+            )
+            bot.answer_callback_query(call.id)
+
+        elif data.startswith("az_"):
+            ltr = data.split("_")[1]
+            if ltr == "0-9":
+                filtered = [s for s in DSE_SYMBOLS if s[0].isdigit()]
+            else:
+                filtered = [s for s in DSE_SYMBOLS if s.startswith(ltr)]
+
+            if not filtered:
+                bot.answer_callback_query(call.id, f"'{ltr}' দিয়ে কোনো শেয়ার পাওয়া যায়নি!", show_alert=True)
+                return
+
+            markup = types.InlineKeyboardMarkup(row_width=3)
+            btns = [types.InlineKeyboardButton(s, callback_data=f"stock_{s}") for s in filtered[:90]]
+            markup.add(*btns)
+            markup.add(types.InlineKeyboardButton("⬅️ A–Z মেনুতে ফিরুন", callback_data="menu_az"))
+
+            bot.edit_message_text(
+                f"🔤 **'{ltr}' দিয়ে শুরু শেয়ারসমূহ ({len(filtered)}টি):**\nরিপোর্ট দেখতে শেয়ারের নামে ক্লিক করুন:",
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                parse_mode="Markdown",
+                reply_markup=markup
+            )
+            bot.answer_callback_query(call.id)
+
+        elif data.startswith("stock_"):
+            symbol = data.split("_", 1)[1]
+            bot.answer_callback_query(call.id, f"{symbol} লোড হচ্ছে...")
+            bot.send_chat_action(call.message.chat.id, 'typing')
+            sym, s_dt, e_dt, label = parse_user_query(symbol)
+            res = analyze_stock(sym, s_dt, e_dt, label)
+            if res is None:
+                bot.send_message(call.message.chat.id, f"❌ `{symbol}`-এর ডাটা পাওয়া যায়নি।", parse_mode="Markdown")
+                return
+            bot.send_message(
+                call.message.chat.id,
+                build_report_text(res),
+                parse_mode="Markdown",
+                reply_markup=get_timeframe_markup(symbol)
+            )
+
+        elif data.startswith("tf_"):
+            _, symbol, tf = data.split("_", 2)
+            bot.answer_callback_query(call.id, f"{symbol} ({tf}) আপডেট হচ্ছে...")
+            sym, s_dt, e_dt, label = parse_user_query(f"{symbol} {tf}")
+            res = analyze_stock(sym, s_dt, e_dt, label)
+            if res is None:
+                return
+            bot.edit_message_text(
+                build_report_text(res),
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                parse_mode="Markdown",
+                reply_markup=get_timeframe_markup(symbol)
+            )
+    except Exception as e:
+        print("Callback Error:", e)
 
 @bot.message_handler(func=lambda message: True)
 def handle_stock_query(message):
     bot.send_chat_action(message.chat.id, 'typing')
     try:
         symbol, start_str, end_str, label = parse_user_query(message.text)
-        print(f"📩 কোয়েরি: {symbol} | রেঞ্জ: {start_str} -> {end_str} ({label})")
-
         res = analyze_stock(symbol, start_str, end_str, label)
         if res is None:
-            bot.reply_to(message, f"❌ `{symbol}`-এর জন্য `{label}` সময়সীমায় কোনো ডাটা পাওয়া যায়নি।", parse_mode="Markdown")
+            bot.reply_to(
+                message,
+                f"❌ `{symbol}`-এর জন্য কোনো ডাটা পাওয়া যায়নি। নিচের বাটন থেকে সঠিক শেয়ার খুঁজুন:",
+                parse_mode="Markdown",
+                reply_markup=get_main_menu_markup()
+            )
             return
 
-        macd_status = "Bullish 🔼" if res['macd'] > res['macd_sig'] else "Bearish 🔽"
-        ret_icon = "📈" if res['period_return'] >= 0 else "📉"
-
-        reply = (
-            f"📌 **{res['symbol']} — {res['label']}**\n"
-            f"🗓 রেঞ্জ: `{res['actual_start']}` ➔ `{res['actual_end']}` ({res['trading_days']} কার্যদিবস)\n"
-            f"━━━━━━━━━━━━━━━━━━\n"
-            f"🚦 **সিগন্যাল:** {res['signal']} (Score: **{res['score']}**)\n"
-            f"💰 **সর্বশেষ ক্লোজিং:** {res['close']:.2f} ৳\n"
-            f"{ret_icon} **পিরিয়ড রিটার্ন:** {res['period_return']:+.2f}%\n\n"
-            f"📏 **পিরিয়ড রেঞ্জ ও ভলিউম:**\n"
-            f"• **সর্বোচ্চ (Resistance):** {res['period_high']:.2f} ৳\n"
-            f"• **সর্বনিম্ন (Support):** {res['period_low']:.2f} ৳\n"
-            f"• **গড় ভলিউম:** {res['avg_vol']:,.0f}\n\n"
-            f"📊 **ইন্ডিকেটর (সর্বশেষ দিন অনুযায়ী):**\n"
-            f"• **RSI (14):** {res['rsi']:.1f}\n"
-            f"• **MACD:** {macd_status} ({res['macd']:.2f})\n"
-            f"• **EMA 20 / 50:** {res['ema20']:.1f} / {res['ema50']:.1f}\n"
-            f"• **Volume Ratio:** {res['vol_ratio']:.2f}x\n\n"
-            f"🎯 **ATR ট্রেড প্ল্যান:**\n"
-            f"• **Target:** {res['target']:.2f} ৳ | **SL:** {res['stop_loss']:.2f} ৳\n"
-            f"━━━━━━━━━━━━━━━━━━"
+        bot.reply_to(
+            message,
+            build_report_text(res),
+            parse_mode="Markdown",
+            reply_markup=get_timeframe_markup(symbol)
         )
-        bot.reply_to(message, reply, parse_mode="Markdown")
-
     except Exception as e:
-        print(f"❌ এরর: {e}")
-        bot.reply_to(message, f"⚠️ ভুল ফরম্যাট বা সিস্টেম এরর। উদাহরণ: `GP 30d` অথবা `GP 2026-01-01 to 2026-06-30`", parse_mode="Markdown")
+        print(f"Error: {e}")
+        bot.reply_to(message, "⚠️ ভুল ফরম্যাট। উদাহরণ: `GP 30d` অথবা `/list` চাপুন।", parse_mode="Markdown")
 
 print("🤖 DSE Custom Timeframe Bot চালু হয়েছে...")
 bot.remove_webhook()
