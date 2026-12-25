@@ -7,9 +7,6 @@ requests
 fastapi
 uvicorn
 pyTelegramBotAPI
-pyTelegramBotAPI
-pandas
-numpy
-requests
 ta
+lxml
 
