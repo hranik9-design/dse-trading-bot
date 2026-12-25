@@ -41,23 +41,35 @@ FALLBACK_SYMBOLS = [
 
 def load_all_symbols():
     symbols = set(FALLBACK_SYMBOLS)
-    urls = [
-        "https://dsebd.org",
-        "https://dsebd.org"
-    ]
-    for url in urls:
-        try:
-            tables = pd.read_html(url)
-            for tbl in tables:
-                cols = [str(c).strip().upper() for c in tbl.columns]
-                if "TRADING CODE" in cols:
-                    idx = cols.index("TRADING CODE")
-                    found = tbl.iloc[:, idx].dropna().astype(str).str.strip().tolist()
-                    symbols.update([s for s in found if s and s != "TRADING CODE"])
-            if len(symbols) > 100:
-                break
-        except Exception as e:
-            print("Symbol fetch warning:", e)
+    
+    # ১. bdshare লাইব্রেরি থেকে লাইভ ট্রেড ডাটার সব সিম্বল লোড
+    try:
+        import bdshare
+        live_df = bdshare.get_current_trade_data()
+        if live_df is not None and not live_df.empty:
+            for col in live_df.columns:
+                if "SYMBOL" in str(col).upper() or "CODE" in str(col).upper():
+                    found = live_df[col].dropna().astype(str).str.strip().tolist()
+                    symbols.update([s for s in found if len(s) >= 2 and s != "TRADING CODE"])
+    except Exception as e:
+        print("bdshare symbol load warning:", e)
+
+    # ২. ব্যাকআপ হিসেবে DSE-এর অফিশিয়াল পেজ থেকে সিম্বল স্ক্র্যাপ
+    if len(symbols) < 100:
+        dse_urls = [
+            "https://dsebd.org",
+            "https://dsebd.org"
+        ]
+        for url in dse_urls:
+            try:
+                res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+                found = re.findall(r'displayCompany\.php\?name=([A-Z0-9.\-&()]+)', res.text)
+                symbols.update(found)
+                if len(symbols) > 100:
+                    break
+            except Exception as e:
+                print("DSE scrape warning:", e)
+
     return sorted(list(symbols))
 
 DSE_SYMBOLS = load_all_symbols()
